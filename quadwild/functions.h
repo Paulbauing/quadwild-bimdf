@@ -31,7 +31,8 @@ struct Parameters {
         traceDrift(-1),
         traceSampleRatio(-1),
         traceFinalRemoval(-1),
-        tracePreRemove(-1)
+        tracePreRemove(-1),
+        traceMaxPatchSide(-1)
     {
 
     }
@@ -58,6 +59,8 @@ struct Parameters {
     float traceSampleRatio; // Dichte der Kandidaten-Emitter (fest 0.01)
     // Pfad-Entfernung im Tracer (beide fest an). -1 laesst sie an.
     int traceFinalRemoval;
+    // groesste Patchseite beim Entfernen von Pfaden (Netzeinheiten), -1 aus
+    float traceMaxPatchSide;
     int tracePreRemove;
     float sharpAngle;
     float alpha;

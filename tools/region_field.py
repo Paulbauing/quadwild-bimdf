@@ -1,9 +1,16 @@
 # -*- coding: utf-8 -*-
 """region_field.py -- Kreuzfeld je Featureregion ohne ueberzaehlige Singularitaeten.
 
-WOZU. QuadWilds Tracer legt Separatrizen nur dort, wo das Kreuzfeld eine
-Singularitaet hat (sie ist ein Emitter, und ein Patch mit Emitter gilt als
-ungueltig). Am verbreiterten 175er-Blech (scale 4) lagen 38.4 der 44.4 Q
+WOZU. Singularitaeten im Inneren einer Featureregion erzwingen Separatrizen.
+Grund ist nicht, dass sie "Emitter" waeren -- Emitter im Sinn des Tracers
+sind nur konkave und schmale Rand-/Featurevertices mit offenem Bedarf
+(VerticesNeeds, patch_tracer.h InitVerticesNeeds; HasEmitter in
+UpdatePartitionType). Der Tracer verlangt mit match_valence (trace.cpp: an),
+dass ein Patch hoechstens EINE Singularitaet enthaelt und deren Valenz
+gleich seiner Eckenzahl ist (ohne Singularitaet vier Ecken;
+patch_manager.h ExpectedValence). Ein Viereck mit einem 3/5-Paar ist damit
+ungueltig und wird geteilt. (Korrigiert 2026-11-27; vorher stand hier, die
+Singularitaet sei ein Emitter.) Am verbreiterten 175er-Blech (scale 4) lagen 38.4 der 44.4 Q
 Separatrizen in Regionen, die von ihren Ecken her GAR KEINE Singularitaet
 brauchen -- vier Ecken, Index 0 --, im Feld aber ein Paar Valenz 3 + Valenz
 5 trugen. Diese Dipole sind ein Artefakt der Feldglaettung: der gleich

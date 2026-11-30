@@ -28,6 +28,9 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 #include "qr_eval_quantization.h"
 
 #include <iostream>
+#include <cmath>
+#include <algorithm>
+#include <set>
 #include <vector>
 #include <memory>
 #include <optional>
@@ -148,6 +151,86 @@ static FlowProblem make_bimdf(
     const double alpha = parameters.alpha; // 0.02 in default setup.txt
     const double isometry_weight = alpha;
     const double regularity_weight = 1 - alpha;
+    // Eigene Erweiterung (2026-11-25): Mindestzahl Unterteilungen einer
+    // Teilseite, damit keine Quadkante laenger wird als maxEdgeFactor x
+    // Zielkante (target = Laenge / Zielkante); ohne Faktor 1 wie bisher.
+    int n_bounded = 0, n_wide_skipped = 0;   // Protokoll der Grenze (maxEdgeFactor)
+    auto min_count = [&](double target) -> int {
+        const double F = parameters.maxEdgeFactor;
+        if (!(F > 0)) return 1;
+        const int m = std::max(1, static_cast<int>(std::ceil(target / F - 1e-9)));
+        if (m > 1) ++n_bounded;
+        return m;
+    };
+    // Nur fuer zu GROSSE Quads: die Grenze greift an einer Seite nur, wenn
+    // der Patch auch quer zu ihr breiter ist als F x Zielkante (Mittel der
+    // beiden Nachbarseiten). Lange schmale Patches entlang einer Linie
+    // bleiben frei; dort machte die Grenze die Quads schief (remesh001).
+    auto wide_across = [&](int chart_id, int side_idx) -> bool {
+        const double F = parameters.maxEdgeFactor;
+        if (!(F > 0) || chart_id < 0 || side_idx < 0) return false;
+        const auto &sides = chart_data.charts[chart_id].chartSides;
+        const int n = static_cast<int>(sides.size());
+        const double across = .5 * (sides[(side_idx + n - 1) % n].length + sides[(side_idx + 1) % n].length);
+        return across / chart_edge_length[chart_id] > F;
+    };
+    // Eigene Erweiterung (2026-11-25): Einordnung der Seiten eines Viereck-Patches
+    // als entlang (1) oder quer (2) zu den Featurelinien, sonst 0. Auf den Blechen
+    // liegt fast jede Patchseite selbst auf einer Featurelinie oder dem Rand
+    // (plate_175_quadsplit_remesh001: 220 von 238), die Patches sind die Bereiche
+    // zwischen den Linien. Daher geometrisch: liegt der Patch an mindestens einer
+    // Featurelinie und ist ein Seitenpaar um ANISO_RATIO laenger als das andere,
+    // laeuft er entlang der Linien; das lange Paar ist "entlang", das kurze "quer".
+    // Annaehernd quadratische Patches und Nicht-Vierecke bleiben 1.
+    const double ANISO_RATIO = 1.3;
+    const bool aniso = parameters.alongFactor != 1. || parameters.acrossFactor != 1.;
+    std::vector<std::vector<int>> side_class(chart_data.charts.size());
+    if (aniso) {
+        std::set<std::pair<size_t, size_t>> feat;
+        for (const auto &e : parameters.featureEdges)
+            feat.insert({std::min(e[0], e[1]), std::max(e[0], e[1])});
+        auto subside_is_feature = [&](const ChartSubside &ss) {
+            if (ss.isOnBorder) return true;
+            if (ss.vertices.size() < 2) return false;
+            for (size_t k = 0; k + 1 < ss.vertices.size(); ++k) {
+                size_t a = ss.vertices[k], b = ss.vertices[k + 1];
+                if (!feat.count({std::min(a, b), std::max(a, b)})) return false;
+            }
+            return true;
+        };
+        int n_along = 0, n_across = 0, n_quads = 0, n_square = 0;
+        for (size_t c = 0; c < chart_data.charts.size(); ++c) {
+            const auto &sides = chart_data.charts[c].chartSides;
+            side_class[c].assign(sides.size(), 0);
+            if (sides.size() != 4) continue;
+            ++n_quads;
+            bool on_feature = false;
+            for (const auto &sd : sides)
+                for (size_t ss : sd.subsides)
+                    on_feature = on_feature || subside_is_feature(chart_data.subsides[ss]);
+            if (!on_feature) continue;
+            const double l02 = .5 * (sides[0].length + sides[2].length);
+            const double l13 = .5 * (sides[1].length + sides[3].length);
+            int along = -1;
+            if (l02 > ANISO_RATIO * l13) along = 0;
+            else if (l13 > ANISO_RATIO * l02) along = 1;
+            if (along < 0) { ++n_square; continue; }
+            for (int s = 0; s < 4; ++s)
+                side_class[c][s] = (s % 2 == along) ? 1 : 2;
+            n_along += 2;
+            n_across += 2;
+        }
+        std::cout << "aniso along " << parameters.alongFactor << " / across " << parameters.acrossFactor
+                  << ": " << n_quads << " quad patches, " << n_along / 2 << " elongated (sides along "
+                  << n_along << ", across " << n_across << "), " << n_square << " nearly square" << std::endl;
+    }
+    // Faktor auf die Zielkante einer Patchseite (1 ohne Einordnung)
+    auto side_factor = [&](int c, int s) -> double {
+        if (!aniso || c < 0 || s < 0) return 1.;
+        const int v = side_class[c][s];
+        return v == 1 ? parameters.alongFactor : v == 2 ? parameters.acrossFactor : 1.;
+    };
+    auto skipped = [&](double target) { if (parameters.maxEdgeFactor > 0 && target > parameters.maxEdgeFactor) ++n_wide_skipped; return 1; };
     //const double regularity_weight = .2 * (1 - alpha); // TODO JUST FOR DEBUG
 
     // 1 side node per side
@@ -392,10 +475,10 @@ static FlowProblem make_bimdf(
         const size_t n_inner_edges = valence == 4 ? 2: valence;
         for (size_t side_idx = 0; side_idx < n_inner_edges; side_idx++) {
             const ChartSide& this_side = chart.chartSides.at(side_idx);
-            auto this_target= this_side.length / chart_edge_length[chart_id];
+            auto this_target= this_side.length / (chart_edge_length[chart_id] * side_factor(chart_id, side_idx));
             size_t other_idx = (side_idx + 2) % valence;
             const ChartSide& other_side = chart.chartSides.at(other_idx);
-            auto other_target = other_side.length / chart_edge_length[chart_id];
+            auto other_target = other_side.length / (chart_edge_length[chart_id] * side_factor(chart_id, other_idx));
             // estimate likely throughflow to set a decent target for initial rounding
             auto estimate = .25 * (this_target + other_target);
 
@@ -454,7 +537,7 @@ static FlowProblem make_bimdf(
         }
 
         // determine average subside target length:
-        double left_target = subside.length / chart_edge_length[left_chart_id];
+        double left_target = subside.length / (chart_edge_length[left_chart_id] * side_factor(left_chart_id, left_side_idx));
         double right_target = left_target;
         const auto &left_chart = chart_data.charts[left_chart_id];
 
@@ -463,7 +546,7 @@ static FlowProblem make_bimdf(
         if (right_chart_id != -1) {
             const auto &right_chart = chart_data.charts[right_chart_id];
             right_n_subsides = right_chart.chartSubsides.size();
-            right_target = subside.length / chart_edge_length[right_chart_id];
+            right_target = subside.length / (chart_edge_length[right_chart_id] * side_factor(right_chart_id, right_side_idx));
         }
         left_target = std::max(1., left_target); // TODO: just as in ILP - but probably makes results worse
         right_target = std::max(1., right_target);
@@ -488,7 +571,9 @@ static FlowProblem make_bimdf(
                 edges[1] = add_subside_edge(left_pair[1], true, boundary, true, .5 * target, paired_subside_weight);
 #endif
             } else {
-                edges[0] = add_subside_edge(left_single, true, boundary, true, left_target, left_iso_weight);
+                edges[0] = add_subside_edge(left_single, true, boundary, true, left_target, left_iso_weight,
+                        ObjectiveKind::QuadraticDeviation,
+                        wide_across(left_chart_id, left_side_idx) ? min_count(left_target) : skipped(left_target));
                 bnd_target += left_target;
                 problem.unpaired_edges.push_back(edges[0]);
             }
@@ -524,6 +609,9 @@ static FlowProblem make_bimdf(
                 } else {
                     throw std::runtime_error("unknown paired_half_target");
                 }
+
+                for (auto &x : left_taw.targets) x /= side_factor(left_chart_id, left_side_idx);
+                for (auto &x : right_taw.targets) x /= side_factor(right_chart_id, right_side_idx);
 
                 auto iso_obj             = flow_config.paired_initial.iso_objective;
                 double aligned_iso_scale = flow_config.paired_initial.iso_weight;
@@ -563,8 +651,9 @@ static FlowProblem make_bimdf(
 
                 // lower bounds for virtual subside connected via inter[i]:
                 // TODO: choose which one may be zero based on target lengths and weights
-                int lower0 = 1;
-                int lower1 = 1;
+                const bool wide = wide_across(left_chart_id, left_side_idx) || wide_across(right_chart_id, right_side_idx);
+                int lower0 = wide ? min_count(std::max(left_taw.targets[0], right_taw.targets[1])) : skipped(std::max(left_taw.targets[0], right_taw.targets[1]));
+                int lower1 = wide ? min_count(std::max(left_taw.targets[1], right_taw.targets[0])) : skipped(std::max(left_taw.targets[1], right_taw.targets[0]));
                 edges[0] = add_subside_edge(inter[0], true,   left_pair[0], true,
                         left_taw.targets[0], aligned_iso_scale * left_taw.weight * left_iso_weight, iso_obj, lower0);
                 edges[1] = add_subside_edge(inter[1], true,   left_pair[1], true,
@@ -596,8 +685,12 @@ static FlowProblem make_bimdf(
 
             } else if (!left_paired && !right_paired) {
                 Node inter = bimdf.add_node(); // only used to model sum of quadratic functions
-                edges[0] = add_subside_edge(left_single, true, inter, true, left_target, left_iso_weight);
-                auto other_edge = add_subside_edge(inter, false, right_single, true, right_target, right_iso_weight);
+                const bool wide = wide_across(left_chart_id, left_side_idx) || wide_across(right_chart_id, right_side_idx);
+                const int lower = wide ? min_count(std::max(left_target, right_target)) : skipped(std::max(left_target, right_target));
+                edges[0] = add_subside_edge(left_single, true, inter, true, left_target, left_iso_weight,
+                        ObjectiveKind::QuadraticDeviation, lower);
+                auto other_edge = add_subside_edge(inter, false, right_single, true, right_target, right_iso_weight,
+                        ObjectiveKind::QuadraticDeviation, lower);
                 problem.unpaired_edges.push_back(edges[0]);
                 problem.unpaired_edges.push_back(other_edge);
             } else if (!left_paired && right_paired) {
@@ -607,6 +700,10 @@ static FlowProblem make_bimdf(
             }
         }
     }
+    if (parameters.maxEdgeFactor > 0)
+        std::cout << "maxEdgeFactor " << parameters.maxEdgeFactor << ": " << n_bounded
+                  << " subsides with lower bound > 1, " << n_wide_skipped
+                  << " longer ones skipped (patch narrow across)" << std::endl;
     [[maybe_unused]] auto bnd_loop = bimdf.add_edge({ .u = boundary,
                      .v = boundary,
                      .u_head = false,

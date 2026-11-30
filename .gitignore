@@ -48,3 +48,6 @@ CMakeLists.txt.user
 # Laufordner und Eingabenetze -- Ausgabe bzw. Daten, nicht Quelltext
 runs/
 sources/
+
+# Python
+__pycache__/

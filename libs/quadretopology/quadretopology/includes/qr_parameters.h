@@ -27,6 +27,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 #define QR_PARAMETERS_H
 
 #include <vector>
+#include <array>
 #include <string>
 #include <quadretopology/includes/config/gurobi.hh>
 
@@ -91,6 +92,17 @@ struct Parameters {
     double regularityNonQuadrilateralsWeight;
     bool alignSingularities;
     double alignSingularitiesWeight;
+    // Eigene Erweiterung (2026-11-25): keine Quadkante laenger als dieser Faktor
+    // x Zielkantenlaenge des Patches; jede Teilseite bekommt dazu die Untergrenze
+    // ceil(Laenge / (Faktor x Zielkante)) statt 1 (nur Flow-Loeser). 0 = aus.
+    double maxEdgeFactor;
+    // Eigene Erweiterung (2026-11-25): richtungsabhaengige Zielkante. In laenglichen
+    // Viereck-Patches an einer Featurelinie bekommt das lange Seitenpaar (entlang)
+    // alongFactor x Zielkante, das kurze (quer) acrossFactor x Zielkante
+    // (qr_flow.cpp, side_class). 1 / 1 = wie bisher.
+    double alongFactor;
+    double acrossFactor;
+    std::vector<std::array<size_t, 2>> featureEdges;   // Vertexpaare der Featurekanten
     bool repeatLosingConstraintsIterations;
     bool repeatLosingConstraintsQuads;
     bool repeatLosingConstraintsNonQuads;
@@ -130,6 +142,9 @@ struct Parameters {
         regularityNonQuadrilateralsWeight = DEFAULTREGULARITYNONQUADRILATERALSWEIGHT;
         alignSingularities = DEFAULTALIGNSINGULARITIES;
         alignSingularitiesWeight = DEFAULTALIGNSINGULARITIESWEIGHT;
+        maxEdgeFactor = 0;
+        alongFactor = 1;
+        acrossFactor = 1;
         repeatLosingConstraintsIterations = DEFAULTREPEATLOSINGCONSTRAINTSITERATIONS;
         repeatLosingConstraintsQuads = DEFAULTREPEATLOSINGCONSTRAINTSQUADS;
         repeatLosingConstraintsNonQuads = DEFAULTREPEATLOSINGCONSTRAINTSNONQUADS;

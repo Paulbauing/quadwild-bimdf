@@ -210,6 +210,14 @@ int actual_main(int argc, char *argv[])
 
     OrientIfNeeded(trimesh,trimeshPartitions,trimeshCorners,trimeshFeatures,trimeshFeaturesC);
 
+    // Featurekanten als Vertexpaare fuer die richtungsabhaengige Zielkante (qr_flow.cpp)
+    parameters.featureEdges.clear();
+    for (const auto &fe : trimeshFeatures) {
+        const auto &face = trimesh.face[fe.first];
+        parameters.featureEdges.push_back({vcg::tri::Index(trimesh, face.cV(fe.second)),
+                                           vcg::tri::Index(trimesh, face.cV((fe.second + 1) % 3))});
+    }
+
     sw_load.stop();
 
     //COMPUTE QUADRANGULATION
@@ -582,6 +590,27 @@ void loadSetupFile(const std::string& path, QuadRetopology::Parameters& paramete
         if (fscanf(f,"finalSmoothMinEdge %f\n",&FltVar) == 1)
             finalSmoothMinEdge = FltVar;
     }
+    // Eigene Erweiterung: groesste Quadkante als Vielfaches der Zielkante
+    // (Untergrenze je Teilseite im Flow-Loeser, qr_flow.cpp). Fehlt die
+    // Zeile, bleibt 0 = aus.
+    {
+        float FltVar = 0;
+        if (fscanf(f,"maxEdgeFactor %f\n",&FltVar) == 1)
+            parameters.maxEdgeFactor = FltVar;
+    }
+    std::cout << "maxEdgeFactor: " << parameters.maxEdgeFactor
+              << (parameters.maxEdgeFactor > 0 ? "" : " (off)") << std::endl;
+    // Eigene Erweiterung: Zielkante entlang / quer zu den Featurelinien.
+    {
+        float FltVar = 0;
+        if (fscanf(f,"alongFactor %f\n",&FltVar) == 1 && FltVar > 0)
+            parameters.alongFactor = FltVar;
+        FltVar = 0;
+        if (fscanf(f,"acrossFactor %f\n",&FltVar) == 1 && FltVar > 0)
+            parameters.acrossFactor = FltVar;
+    }
+    std::cout << "alongFactor: " << parameters.alongFactor
+              << ", acrossFactor: " << parameters.acrossFactor << std::endl;
     std::cout << "chartSmoothingIterations: " << parameters.chartSmoothingIterations
               << ", quadrangulationFixed: " << parameters.quadrangulationFixedSmoothingIterations
               << ", quadrangulationNonFixed: " << parameters.quadrangulationNonFixedSmoothingIterations

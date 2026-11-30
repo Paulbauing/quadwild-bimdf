@@ -34,6 +34,8 @@ inline void remeshAndField(
     extern bool TraceFinalRemoval, TracePreRemove;
     if (parameters.traceFinalRemoval>=0) TraceFinalRemoval=(parameters.traceFinalRemoval!=0);
     if (parameters.tracePreRemove>=0)    TracePreRemove=(parameters.tracePreRemove!=0);
+    extern double TraceMaxPatchSide;
+    TraceMaxPatchSide=parameters.traceMaxPatchSide;
 
     typename vcg::tri::FieldSmoother<FieldTriMesh>::SmoothParam FieldParam;
     FieldParam.alpha_curv=parameters.alpha_curv;
@@ -287,6 +289,11 @@ inline bool loadConfigFile(const std::string& filename, Parameters& parameters)
         int A2=-1,B2=-1;
         if (fscanf(f,"trace_final_removal %d\n",&A2) == 1) parameters.traceFinalRemoval=A2;
         if (fscanf(f,"trace_pre_remove %d\n",&B2) == 1) parameters.tracePreRemove=B2;
+    }
+    {
+        // optional, aeltere Configs haben die Zeile nicht
+        float M=-1;
+        if (fscanf(f,"trace_max_patch_side %f\n",&M) == 1) parameters.traceMaxPatchSide=M;
     }
 
     fscanf(f,"sharp_feature_thr %f\n",&parameters.sharpAngle);

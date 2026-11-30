@@ -62,7 +62,7 @@
 
 set -euo pipefail
 
-REPO="${QW_REPO:-$HOME/dev/masterarbeit/quadwild-bimdf}"
+REPO="${QW_REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"   # default: the folder of this script
 BUILD="${QW_BUILD:-$REPO/build}"
 RUNS="${QW_RUNS:-$REPO/runs}"
 QUADWILD_BIN="$BUILD/Build/bin/quadwild"
@@ -116,6 +116,25 @@ usage() {
     echo "                     seiner Pfade wieder; Patchform spielt dabei" >&2
     echo "                     keine Rolle, deshalb entstehen lange Streifen." >&2
     echo "  -nofinalremoval    nur den abschliessenden Durchgang abschalten." >&2
+    echo "  -maxpatch F        Pfade nur entfernen, wenn danach keine Patchseite" >&2
+    echo "                     laenger ist als F x scale x mittlere Kantenlaenge" >&2
+    echo "                     des Eingangsnetzes (Zielquadkante); aus ohne Flag." >&2
+    echo "  -maxedge F         keine Quadkante laenger als F x Zielkante: jede" >&2
+    echo "                     Patch-Teilseite wird mindestens ceil(Laenge/(F x" >&2
+    echo "                     Zielkante)) mal unterteilt (Flow-Loeser in" >&2
+    echo "                     quad_from_patches). Aendert die Patches nicht," >&2
+    echo "                     nur ihre Unterteilung; aus ohne Flag." >&2
+    echo "  -along F           Zielkante x F fuer das lange Seitenpaar laenglicher" >&2
+    echo "                     Viereck-Patches an einer Featurelinie (Seitenpaare" >&2
+    echo "                     um mehr als 1.3 verschieden; quad_from_patches)." >&2
+    echo "  -across F          Zielkante x F fuer das kurze Seitenpaar; kleiner" >&2
+    echo "                     als 1 gibt mehr Linien parallel zu den Features." >&2
+    echo "  -curvscale K       Zieldichte je Patch aus der Kruemmung (tools/" >&2
+    echo "                     curv_scale.py zwischen den Stufen): gekruemmte" >&2
+    echo "                     Patches feiner, die flachsten 10 % bleiben." >&2
+    echo "  -sizescale K       Zieldichte je Patch aus der Patchgroesse (tools/" >&2
+    echo "                     size_scale.py zwischen den Stufen): Patches groesser" >&2
+    echo "                     als der Median feiner; mit -curvscale multipliziert." >&2
     echo "  -minval N          kleinste erlaubte Zahl Patchecken (fest 3)." >&2
     echo "  -maxval N          groesste erlaubte Zahl Patchecken (fest 5)." >&2
     echo "  -cclark F          Catmull-Clark-Schwelle (fest 1)." >&2
@@ -213,7 +232,7 @@ sharp_thr=35 alpha1=0.01 alpha2=0.1 alpha_curv=0.3 scale_fact=1 do_remesh=1
 # Grad. -nokeepborder stellt das alte Verhalten wieder her.
 keep_border=1 fix_features=0 patch_smooth=-1
 trace_minval=-1 trace_maxval=-1 trace_cclark=-1 trace_drift=-1 trace_sampleratio=-1
-trace_final_removal=-1 trace_pre_remove=-1
+trace_final_removal=-1 trace_pre_remove=-1 max_patch="" max_edge="" along_f="" across_f="" curv_scale="" size_scale=""
 # Zwergpatches zwischen den beiden Stufen verschmelzen (patch_merge.py).
 # Leer = aus; sonst die Flaechenschwelle in Q^2.
 merge_patches=""
@@ -263,6 +282,12 @@ while [ $# -gt 0 ]; do
         -sampleratio) trace_sampleratio="$2"; add_token "sr${2}"; shift 2 ;;
         -noremoval) trace_final_removal=0; trace_pre_remove=0; add_token "norm"; shift ;;
         -nofinalremoval) trace_final_removal=0; add_token "nofr"; shift ;;
+        -maxpatch) max_patch="$2"; add_token "mp${2}"; shift 2 ;;
+        -maxedge) max_edge="$2"; add_token "mxe${2}"; shift 2 ;;
+        -along) along_f="$2"; add_token "al${2}"; shift 2 ;;
+        -across) across_f="$2"; add_token "ac${2}"; shift 2 ;;
+        -curvscale) curv_scale="$2"; add_token "cs${2}"; shift 2 ;;
+        -sizescale) size_scale="$2"; add_token "ss${2}"; shift 2 ;;
         -mergepatches) merge_patches="$2"; add_token "mp${2}"; shift 2 ;;
         -mergeinradius) merge_inradius="$2"; add_token "mi${2}"; shift 2 ;;
         -mergemulti) merge_multi=1; add_token "mm"; shift ;;
@@ -368,6 +393,29 @@ fi
 # prep_config fuer Stufe 1 (Remesh + Feld) erzeugen, falls keine eigene
 # Datei angegeben wurde -- so bleiben -sharp/-alpha/-scale/-noremesh direkt
 # auf der Kommandozeile nutzbar, wie quadriflows eigene Flags.
+# -maxpatch: Faktor -> Laenge (F x scale x mittlere Kantenlaenge des Eingangs)
+max_patch_side=-1
+if [ -n "$max_patch" ]; then
+    mp_py="${QW_PYTHON:-}"
+    if [ -z "$mp_py" ]; then
+        if [ -x "$REPO/../src/.venv/bin/python" ]; then mp_py="$REPO/../src/.venv/bin/python"; else mp_py=python3; fi
+    fi
+    max_patch_side=$("$mp_py" - "$in_mesh" "$max_patch" "$scale_fact" <<'PYEOF'
+import sys, numpy as np
+V, E = [], set()
+for l in open(sys.argv[1], errors="replace"):
+    t = l.split()
+    if t and t[0] == "v": V.append([float(x) for x in t[1:4]])
+    elif t and t[0] == "f":
+        f = [int(x.split("/")[0]) - 1 for x in t[1:]]
+        E.update((min(a, b), max(a, b)) for a, b in zip(f, f[1:] + f[:1]))
+V = np.array(V); E = np.array(sorted(E))
+print(f"{float(sys.argv[2]) * float(sys.argv[3]) * np.linalg.norm(V[E[:,0]] - V[E[:,1]], axis=1).mean():.6g}")
+PYEOF
+)
+    echo "run_quadwild.sh: -maxpatch $max_patch -> groesste Patchseite $max_patch_side"
+fi
+
 if [ -z "$prep_config" ]; then
     prep_config="$run_dir/output/${in_stem}.prep_config.txt"
     {
@@ -382,6 +430,7 @@ if [ -z "$prep_config" ]; then
         echo "trace_sampleratio $trace_sampleratio"
         echo "trace_final_removal $trace_final_removal"
         echo "trace_pre_remove $trace_pre_remove"
+        echo "trace_max_patch_side $max_patch_side"
         echo "sharp_feature_thr $sharp_thr"
         echo "alpha $alpha1"
         echo "scaleFact $scale_fact"
@@ -450,6 +499,21 @@ if true; then
             echo "$zeile" >> "$patched_main_config"
         fi
     done
+    # nach finalSmoothMinEdge, weil quad_from_patches die optionalen Zeilen
+    # in dieser Reihenfolge liest
+    if [ -n "$max_edge" ]; then
+        if grep -q "^maxEdgeFactor " "$patched_main_config"; then
+            sed -i '' "s/^maxEdgeFactor .*/maxEdgeFactor $max_edge/" "$patched_main_config"
+        else
+            echo "maxEdgeFactor $max_edge" >> "$patched_main_config"
+        fi
+    fi
+    # danach, in dieser Reihenfolge: alongFactor, acrossFactor
+    if [ -n "$along_f$across_f" ]; then
+        sed -i '' "/^alongFactor /d; /^acrossFactor /d" "$patched_main_config"
+        echo "alongFactor ${along_f:-1}" >> "$patched_main_config"
+        echo "acrossFactor ${across_f:-1}" >> "$patched_main_config"
+    fi
 
     main_config="$patched_main_config"
 fi
@@ -613,6 +677,38 @@ if [ -n "$merge_patches" ] || [ -n "$merge_inradius" ]; then
     else
         echo "run_quadwild.sh: $merge_py nicht gefunden, ueberspringe -mergepatches" >&2
     fi
+fi
+
+# --- Zieldichte je Patch aus der Kruemmung (zwischen den Stufen) ---------
+if [ -n "$curv_scale" ]; then
+    cs_bin="${QW_PYTHON:-}"
+    if [ -z "$cs_bin" ]; then
+        if [ -x "$REPO/../src/.venv/bin/python" ]; then cs_bin="$REPO/../src/.venv/bin/python"; else cs_bin=python3; fi
+    fi
+    {
+        echo
+        echo "--- Zwischenschritt: curv_scale.py ---"
+        echo "Aufruf: curv_scale.py ${in_stem}_rem_p0 --strength $curv_scale --scale $scale_fact"
+        echo
+    } >> "$meta"
+    "$cs_bin" "$REPO/tools/curv_scale.py" "$run_dir/output/${in_stem}_rem_p0" \
+        --strength "$curv_scale" --scale "$scale_fact" 2>&1 | tee -a "$meta"
+fi
+
+# --- Zieldichte je Patch aus der Patchgroesse (zwischen den Stufen) ------
+if [ -n "$size_scale" ]; then
+    ss_bin="${QW_PYTHON:-}"
+    if [ -z "$ss_bin" ]; then
+        if [ -x "$REPO/../src/.venv/bin/python" ]; then ss_bin="$REPO/../src/.venv/bin/python"; else ss_bin=python3; fi
+    fi
+    {
+        echo
+        echo "--- Zwischenschritt: size_scale.py ---"
+        echo "Aufruf: size_scale.py ${in_stem}_rem_p0 --strength $size_scale --scale $scale_fact"
+        echo
+    } >> "$meta"
+    "$ss_bin" "$REPO/tools/size_scale.py" "$run_dir/output/${in_stem}_rem_p0" \
+        --strength "$size_scale" --scale "$scale_fact" 2>&1 | tee -a "$meta"
 fi
 
 {

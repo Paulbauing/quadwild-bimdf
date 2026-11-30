@@ -45,6 +45,8 @@ int TraceMaxVal=5;
 double TraceCClarkability=1.0;
 double TraceDrift=100.0;
 double TraceSampleRatio=0.01;
+// Groesste Patchseite (Netzeinheiten), -1 aus; siehe TraceMaxPatchSideRef.
+double TraceMaxPatchSide=-1;
 
 #include <tracing/tracer_interface.h>
 
@@ -107,6 +109,8 @@ bool trace(const std::string& filename_prefix, TraceMesh& traceTrimesh)
     PTr.check_quality_functor=false;
     PTr.MinVal=TraceMinVal;
     PTr.MaxVal=TraceMaxVal;
+    TraceMaxPatchSideRef()=TraceMaxPatchSide;
+    std::cout<<"Tracing: max patch side "<<TraceMaxPatchSide<<(TraceMaxPatchSide>0?"":" (off)")<<std::endl;
     std::cout<<"Tracing: MinVal "<<TraceMinVal<<", MaxVal "<<TraceMaxVal
              <<", CClarkability "<<TraceCClarkability<<", Drift "<<TraceDrift
              <<", sample_ratio "<<TraceSampleRatio<<std::endl;
